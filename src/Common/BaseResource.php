@@ -136,7 +136,12 @@ class BaseResource extends AbstractResourceListener
             return true;
         }
 
-        if ($loggedUserId === null && $this->getLoggedUserIdentity($event) instanceof GuestIdentity) {
+        if ($loggedUserId === null) {
+            // Client-credential tokens carry no user and keep passing; only guests are refused.
+            if (! $this->getLoggedUserIdentity($event) instanceof GuestIdentity) {
+                return true;
+            }
+
             if ($throwExceptions) {
                 throw new BaseException('Unauthorized', 401);
             }
