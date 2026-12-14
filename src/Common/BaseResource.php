@@ -4,6 +4,7 @@ namespace Solcre\SolcreFramework2\Common;
 
 use Exception;
 use Laminas\ApiTools\ApiProblem\ApiProblem;
+use Laminas\ApiTools\MvcAuth\Identity\GuestIdentity;
 use Laminas\ApiTools\MvcAuth\Identity\IdentityInterface;
 use Laminas\ApiTools\MvcAuth\Identity\IdentityInterface as IdentityInterfaceLaminas;
 use Laminas\ApiTools\Rest\AbstractResourceListener;
@@ -131,8 +132,21 @@ class BaseResource extends AbstractResourceListener
 
         $permissionName = empty($permissionName) ? $this->getPermissionName() : $permissionName;
         $loggedUserId = $this->getLoggedUserId($event);
-        if (empty($permissionName) || $permissionName === self::NO_PERMISSION || $loggedUserId === null) {
+        if (empty($permissionName) || $permissionName === self::NO_PERMISSION) {
             return true;
+        }
+
+        if ($loggedUserId === null) {
+            // Client-credential tokens carry no user and keep passing; only guests are refused.
+            if (! $this->getLoggedUserIdentity($event) instanceof GuestIdentity) {
+                return true;
+            }
+
+            if ($throwExceptions) {
+                throw new BaseException('Unauthorized', 401);
+            }
+
+            return false;
         }
 
         $hasPermission = $this->permissionService->hasPermission($event->getName(), $permissionName, $loggedUserId, $this->getLoggedUserOauthType($event));
