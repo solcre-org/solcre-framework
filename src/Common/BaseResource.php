@@ -131,8 +131,16 @@ class BaseResource extends AbstractResourceListener
 
         $permissionName = empty($permissionName) ? $this->getPermissionName() : $permissionName;
         $loggedUserId = $this->getLoggedUserId($event);
-        if (empty($permissionName) || $permissionName === self::NO_PERMISSION || $loggedUserId === null) {
+        if (empty($permissionName) || $permissionName === self::NO_PERMISSION) {
             return true;
+        }
+
+        if ($loggedUserId === null) {
+            if ($throwExceptions) {
+                throw new BaseException('Unauthorized', 401);
+            }
+
+            return false;
         }
 
         $hasPermission = $this->permissionService->hasPermission($event->getName(), $permissionName, $loggedUserId, $this->getLoggedUserOauthType($event));
