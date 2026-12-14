@@ -4,6 +4,7 @@ namespace Solcre\SolcreFramework2\Common;
 
 use Exception;
 use Laminas\ApiTools\ApiProblem\ApiProblem;
+use Laminas\ApiTools\MvcAuth\Identity\GuestIdentity;
 use Laminas\ApiTools\MvcAuth\Identity\IdentityInterface;
 use Laminas\ApiTools\MvcAuth\Identity\IdentityInterface as IdentityInterfaceLaminas;
 use Laminas\ApiTools\Rest\AbstractResourceListener;
@@ -135,7 +136,7 @@ class BaseResource extends AbstractResourceListener
             return true;
         }
 
-        if ($loggedUserId === null) {
+        if ($loggedUserId === null && $this->getLoggedUserIdentity($event) instanceof GuestIdentity) {
             if ($throwExceptions) {
                 throw new BaseException('Unauthorized', 401);
             }
