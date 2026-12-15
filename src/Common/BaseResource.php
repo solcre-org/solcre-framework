@@ -13,6 +13,7 @@ use Laminas\EventManager\Event;
 use Laminas\Http\Request;
 use Laminas\Router\RouteMatch;
 use Laminas\Stdlib\Parameters;
+use Laminas\Stdlib\RequestInterface;
 use Psr\Log\LoggerInterface;
 use Solcre\SolcreFramework2\Exception\BaseException;
 use Solcre\SolcreFramework2\Interfaces\LoggerAwareInterface;
@@ -22,9 +23,14 @@ use Solcre\SolcreFramework2\Service\BaseService;
 class BaseResource extends AbstractResourceListener
 {
     public const NO_PERMISSION = 'permission-undefined';
+    private const GUEST_MAX_PAGE_SIZE = 100;
+    private const UNEXPECTED_ERROR = 'Ha ocurrido un error inesperado';
 
     protected $service;
     protected $permissionService;
+
+    /** The request PHP received (Module::onBootstrap); null outside an MVC application. */
+    private static $applicationRequest;
 
     public function __construct(BaseService $service, ?PermissionInterface $permissionService = null)
     {
@@ -51,6 +57,10 @@ class BaseResource extends AbstractResourceListener
 
                 $page = $request->getQuery('page', 1);
                 $pageSize = $request->getQuery('size', $this->service->getItemsCountPerPage());
+                $guestSize = $request->getQuery('size') !== null && $event->getIdentity() instanceof GuestIdentity && ! $this->isForwarded($request);
+                if ($guestSize) {
+                    $pageSize = is_numeric($pageSize) ? (int) max(1, min(self::GUEST_MAX_PAGE_SIZE, (float) $pageSize)) : $this->service->getItemsCountPerPage();
+                }
                 $this->service->setCurrentPage($page);
                 $this->service->setItemsCountPerPage($pageSize);
 
@@ -59,20 +69,53 @@ class BaseResource extends AbstractResourceListener
                 if ($parameters instanceof Parameters & $parameters->offsetExists('size')) {
                     $parameters->offsetUnset('size');
                 }
+                if ($guestSize) {
+                    // api-tools' RestController pages the HAL collection by the request's own `size`, after this.
+                    $request->getQuery()->set('size', (string) $pageSize);
+                }
             } elseif ($method === Request::METHOD_POST || $method === Request::METHOD_PUT || $method === Request::METHOD_PATCH || $method === Request::METHOD_DELETE) {
                 $this->normalizeBodyParams($event);
             }
 
             return parent::dispatch($event);
         } catch (BaseException $baseException) {
-            return new ApiProblem($baseException->getCode(), $baseException->getMessage());
-        } catch (\Throwable $exc) {
-            if ($this->service->logger instanceof LoggerInterface) {
-                $this->service->logger->error($exc->getMessage());
+            if (self::isErrorStatus($baseException->getCode())) {
+                return new ApiProblem($baseException->getCode(), $baseException->getMessage());
             }
 
-            return new ApiProblem($exc->getCode(), 'Ha ocurrido un error inesperado');
+            // Any other code is a wrapped driver or library error, whose message is not for the caller.
+            return $this->unexpectedError($baseException);
+        } catch (\Throwable $exc) {
+            return $this->unexpectedError($exc);
         }
+    }
+
+    private function unexpectedError(\Throwable $exc): ApiProblem
+    {
+        if ($this->service->logger instanceof LoggerInterface) {
+            $this->service->logger->error($exc->getMessage());
+        }
+
+        return new ApiProblem(self::isErrorStatus($exc->getCode()) ? $exc->getCode() : 500, self::UNEXPECTED_ERROR);
+    }
+
+    private static function isErrorStatus($code): bool
+    {
+        return \is_int($code) && $code >= 400 && $code <= 599;
+    }
+
+    public static function bindApplicationRequest(?RequestInterface $request): void
+    {
+        self::$applicationRequest = $request;
+    }
+
+    /**
+     * Page generation (api2's RouteForwardPlugin) dispatches a component's stored query, with the visitor's identity,
+     * in a request object of its own. Compared by identity: a URI is what the visitor writes.
+     */
+    private function isForwarded(?RequestInterface $request): bool
+    {
+        return $request !== null && self::$applicationRequest !== null && $request !== self::$applicationRequest;
     }
 
     private function setIdentity(): void
@@ -133,8 +176,9 @@ class BaseResource extends AbstractResourceListener
         }
 
         if ($loggedUserId === null) {
-            // Client-credential tokens carry no user and keep passing; only guests are refused.
-            if (! $this->getLoggedUserIdentity($event) instanceof GuestIdentity) {
+            // Client-credential tokens carry no user and keep passing; only guests are refused. Page generation's
+            // sub-requests stay legacy's public reads (ADR 0016): they skip mvc-auth, and v2.1.5 let the guest in.
+            if (! $this->getLoggedUserIdentity($event) instanceof GuestIdentity || $this->isForwarded($event->getRequest())) {
                 return true;
             }
 

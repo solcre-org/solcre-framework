@@ -12,14 +12,20 @@ use DoctrineORMModule\Paginator\Adapter\DoctrinePaginator;
 use ReflectionClass;
 use ReflectionMethod;
 use Solcre\SolcreFramework2\Filter\FilterInterface;
+use function array_fill_keys;
+use function array_filter;
+use function array_intersect;
 use function array_key_exists;
+use function array_keys;
 use function count;
 use function explode;
 use function in_array;
 use function is_array;
+use function is_scalar;
 use function is_string;
 use function sprintf;
 use function strpos;
+use function strtoupper;
 use function uniqid;
 
 class BaseRepository extends EntityRepository
@@ -29,6 +35,18 @@ class BaseRepository extends EntityRepository
     private const NOT_IN_FIELD_NAME = 'notIn';
     private const ORDER_BY_RELATION_SEPARATOR = '.';
     protected const TEXT_SERCHEABLES_TYPE = ['string', 'text'];
+
+    /**
+     * Fields that hold a credential, on any entity. A filter on one may only test a whole value, and a sort may not
+     * name one: a LIKE prefix, a range, an IN list or an order would read it bit by bit through any list a caller sees.
+     */
+    private const SECRET_FIELDS = [
+        'password', 'dbpass', 'secretCode', 'token', 'accessToken', 'refreshToken', 'apiKey', 'fbSecret', 'inSecret',
+        'updateKey', 'invitationCode', 'client_secret', 'analyticsToken', 'couponCode', 'voucherCode',
+    ];
+
+    /** A user's personal data: a filter or sort that reaches one through an association may name only its id. */
+    private const PERSONAL_DATA_NAMESPACE = 'Solcre\\User\\Entity\\';
     protected $filters = [];
 
     public function addFilter(FilterInterface $filter): void
@@ -117,6 +135,16 @@ class BaseRepository extends EntityRepository
     protected function setWhereSql($tableAlias, QueryBuilder $qb, $params): void
     {
         unset($params['sort'], $params['size']);
+        if (is_array($params)) {
+            // Only mapped field names reach the DQL: request keys are written into it as they come.
+            $params = array_filter($params, function ($value, $key) {
+                return $this->isSafeFilter($value, $key);
+            }, ARRAY_FILTER_USE_BOTH);
+            foreach ($params[self::NOT_IN_FIELD_NAME] ?? [] as $field => $values) {
+                // Expr::notIn quotes array items only, so a comma list becomes an array of values.
+                $params[self::NOT_IN_FIELD_NAME][$field] = is_array($values) ? $values : explode(',', (string) $values);
+            }
+        }
         if (is_array($params) && ! empty($params)) {
             $and = $qb->expr()->andX();
             $or = $qb->expr()->orX();
@@ -148,6 +176,51 @@ class BaseRepository extends EntityRepository
             $qb->andWhere($and);
             $qb->orWhere($or);
         }
+    }
+
+    /** True when a filter names only mapped fields or associations, nested keys and notIn keys included. */
+    private function isSafeFilter($value, $key): bool
+    {
+        $metadata = $this->getClassMetadata();
+        if ($key === self::NOT_IN_FIELD_NAME) {
+            // Each notIn value is a list, which a secret field never takes.
+            return is_array($value) && $this->isSafeNestedFilter(array_fill_keys(array_keys($value), []), $this->getEntityName());
+        }
+        if (! is_string($key) || ! ($metadata->hasField($key) || $metadata->hasAssociation($key))) {
+            return false;
+        }
+        if ($metadata->hasAssociation($key) && is_array($value) && array_filter(array_keys($value), 'is_string')) {
+            return $this->isSafeNestedFilter($value, $metadata->getAssociationTargetClass($key));
+        }
+
+        return self::readsNoSecret($key, $value);
+    }
+
+    /** True when every key is a mapped field or association of the class and reads no secret or personal data. */
+    private function isSafeNestedFilter(array $filter, string $class): bool
+    {
+        $metadata = $this->getEntityManager()->getClassMetadata($class);
+        $personal = strpos($class, self::PERSONAL_DATA_NAMESPACE) === 0;
+        foreach ($filter as $field => $value) {
+            if ($personal && $field !== 'id') {
+                return false;
+            }
+            if (! is_string($field) || ! ($metadata->hasField($field) || $metadata->hasAssociation($field)) || ! self::readsNoSecret($field, $value)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** A secret field takes only a whole value: no `~` LIKE, no `|` range, no IN list. */
+    private static function readsNoSecret(string $field, $value): bool
+    {
+        if (! in_array($field, self::SECRET_FIELDS, true)) {
+            return true;
+        }
+
+        return $value === null || (is_scalar($value) && (! is_string($value) || (strpos($value, '~') === false && strpos($value, '|') === false)));
     }
 
     protected function getAliasFromFieldInTable(string $tableName, string $fieldName): string
@@ -281,6 +354,11 @@ class BaseRepository extends EntityRepository
 
     protected function setOrderBy(array $orderBy, QueryBuilder $qb, string $tableAlias): void
     {
+        // QueryBuilder::addOrderBy writes the direction into the DQL as it comes.
+        $orderBy = array_filter($orderBy, static function ($direction, $field) {
+            return ($direction === null || (is_string($direction) && in_array(strtoupper($direction), ['', 'ASC', 'DESC'], true)))
+                && ! array_intersect(explode(self::ORDER_BY_RELATION_SEPARATOR, (string) $field), self::SECRET_FIELDS);
+        }, ARRAY_FILTER_USE_BOTH);
         if (! empty($orderBy)) {
             foreach ($orderBy as $fieldName => $direction) {
                 if ($this->isAssociationSort($fieldName)) {
@@ -301,7 +379,8 @@ class BaseRepository extends EntityRepository
     {
         $sortParts = explode(self::ORDER_BY_RELATION_SEPARATOR, $fieldName);
         [$sortAssociationFieldName, $sortAssociationFieldToSort] = $sortParts;
-        if ($this->entityHasAssociation($sortAssociationFieldName) && $this->entityAssociationHasFieldName($sortAssociationFieldName, $sortAssociationFieldToSort)) {
+        if ($this->entityHasAssociation($sortAssociationFieldName) && $this->entityAssociationHasFieldName($sortAssociationFieldName, $sortAssociationFieldToSort)
+            && ($sortAssociationFieldToSort === 'id' || strpos($this->getClassMetadata()->getAssociationTargetClass($sortAssociationFieldName), self::PERSONAL_DATA_NAMESPACE) !== 0)) {
             $associationKey = $this->getAliasFromJoin($tableAlias, $sortAssociationFieldName, $qb);
             if ($associationKey === null) {
                 $associationKey = uniqid($sortAssociationFieldName, false);

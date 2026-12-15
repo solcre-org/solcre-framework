@@ -7,6 +7,8 @@ use Doctrine\Laminas\Hydrator\Strategy\AbstractCollectionStrategy;
 use Laminas\Paginator\Adapter\ArrayAdapter;
 use Laminas\Paginator\Paginator;
 use function is_array;
+use function is_object;
+use function method_exists;
 
 class ExpandEmbeddedStrategy extends AbstractCollectionStrategy
 {
@@ -24,7 +26,11 @@ class ExpandEmbeddedStrategy extends AbstractCollectionStrategy
 
     public function extract($value, ?object $object = null)
     {
-        //@@TODO: check value type
+        // `expand` comes from the request and may name a scalar field or an empty association.
+        if (! is_object($value) || ! method_exists($value, 'getCollection')) {
+            return $value;
+        }
+
         $adapter = new ArrayAdapter($value->getCollection());
         $paginator = new Paginator($adapter);
 

@@ -6,6 +6,7 @@ use Laminas\Http\Request;
 use Laminas\Mvc\MvcEvent;
 use Laminas\Uri\Uri;
 use Laminas\Uri\UriFactory;
+use Solcre\SolcreFramework2\Common\BaseResource;
 
 class Module
 {
@@ -17,6 +18,9 @@ class Module
     public function onBootstrap($e): void
     {
         $this->checkOriginHeader($e);
+        if ($e instanceof MvcEvent && $e->getApplication() !== null) {
+            BaseResource::bindApplicationRequest($e->getApplication()->getRequest());
+        }
     }
 
     private function checkOriginHeader($e): void

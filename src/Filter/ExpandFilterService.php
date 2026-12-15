@@ -124,6 +124,9 @@ class ExpandFilterService implements FilterInterface
     {
         $result = [];
         $optionsResult = [];
+        if (! \is_string($expand)) {
+            return [];
+        }
 
         //expand field values
         preg_match_all("/([^,]*?)\((.*?)\)/", $expand, $optionsResult);

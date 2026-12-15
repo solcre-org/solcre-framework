@@ -20,6 +20,8 @@ use function is_resource;
 class File
 {
     private const FOLDER_AND_FILENAME_MAX_COUNT_PREG_MATCH = 3;
+    /** Name segments a web server may run: refused anywhere in an uploaded name, `x.php.tpl` too. */
+    private const EXECUTABLE_SEGMENTS = ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'phtm', 'pht', 'phar', 'shtml', 'phps', 'inc', 'cgi', 'pl', 'py', 'sh', 'asp', 'aspx', 'jsp'];
     public static $MIME_TYPES
         = [
             '323'     => 'text/h323',
@@ -232,14 +234,24 @@ class File
     {
         $targetDir = empty($options['target_dir']) ? './data/uploads/' : $options['target_dir'];
         $key = empty($options['key']) ? 'file' : $options['key'];
-        $target = $targetDir . $data[$key]['name'];
+        $name = (string) $data[$key]['name'];
 
         if (! empty($options['prefix'])) {
-            $fileExtension = self::fileExtension($data[$key]['name']);
-            $target = $targetDir . $options['prefix'] . '.' . $fileExtension;
+            $name = $options['prefix'] . '.' . self::fileExtension($name);
         }
 
+        if (! self::isSafeUploadName($name)) {
+            throw FileException::invalidPathException();
+        }
+
+        $target = $targetDir . $name;
+
         if ($options['is_uploaded']) {
+            // Body data can name any server file as tmp_name.
+            if (! self::isUploadSource((string) $data[$key]['tmp_name'], PHP_SAPI)) {
+                throw FileException::invalidPathException();
+            }
+
             $filter = new Rename(
                 [
                     'source'    => $data[$key]['tmp_name'],
@@ -262,6 +274,38 @@ class File
         }
 
         return $file;
+    }
+
+    /** A bare file name: no folder part, no dotfile (.htaccess, .user.ini) and no segment a server runs. */
+    private static function isSafeUploadName(string $name): bool
+    {
+        if ($name === '' || $name[0] === '.' || strpbrk($name, "/\\\0") !== false) {
+            return false;
+        }
+
+        return array_intersect(explode('.', strtolower($name)), self::EXECUTABLE_SEGMENTS) === [];
+    }
+
+    /**
+     * A file in PHP's upload folder that, under a web server, PHP received as an upload or api-tools' MultipartContentParser
+     * wrote for a PUT or PATCH (tempnam prefix `laminasc`, MultipartContentParser::parseFromStream): is_uploaded_file()
+     * is false for those, and they are the uploads callers pass with is_uploaded.
+     */
+    private static function isUploadSource(string $path, string $sapi): bool
+    {
+        if (! self::isInFolder($path, ini_get('upload_tmp_dir') ?: sys_get_temp_dir())) {
+            return false;
+        }
+
+        return $sapi === 'cli' || is_uploaded_file($path) || strpos(basename($path), 'laminasc') === 0;
+    }
+
+    private static function isInFolder(string $path, string $folder): bool
+    {
+        $realPath = realpath($path);
+        $realFolder = realpath($folder);
+
+        return $realPath !== false && $realFolder !== false && strpos($realPath, rtrim($realFolder, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR) === 0;
     }
 
     public static function fileExtension($fileName)
@@ -352,6 +396,11 @@ class File
 
     public static function write($path, $content, $perm = 0644): bool
     {
+        // The variable part a caller appends to its folder must not leave it.
+        if (strpos((string) $path, "\0") !== false || \in_array('..', preg_split('#[/\\\\]#', (string) $path), true)) {
+            throw FileException::invalidPathException();
+        }
+
         $dir = \dirname($path);
         $tmp = tempnam($dir, 'columnis');
 

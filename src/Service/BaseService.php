@@ -5,7 +5,6 @@ namespace Solcre\SolcreFramework2\Service;
 use Doctrine\ORM\EntityManager;
 use DoctrineORMModule\Paginator\Adapter\DoctrinePaginator;
 use Exception;
-use Laminas\Cache\StorageFactory;
 use Laminas\Paginator\Paginator;
 use Psr\Log\LoggerInterface;
 use ReflectionClass;
@@ -135,6 +134,12 @@ abstract class BaseService
             $entity = new $entity;
         }
 
+        // The hydrator writes onto the row a body identifier names: a create stays new, an update stays on the route's row.
+        $metadata = $this->entityManager->getClassMetadata(\get_class($entity));
+        if ($metadata->usesIdGenerator()) {
+            $data = array_diff_key((array) $data, array_flip($metadata->getIdentifierFieldNames()));
+        }
+
         $hydrator = new EntityHydrator($this->entityManager);
 
         if (! empty($strategies)) {
@@ -187,21 +192,8 @@ abstract class BaseService
         $paginator->setItemCountPerPage($pageSize);
         $paginator->setCurrentPageNumber($currentPage);
 
-        $cacheConfig = $this->configuration['solcre-framework']['cache'] ?? null;
-        if (\is_array($cacheConfig)) {
-            $isCacheEnable = $cacheConfig['enable'] ?? false;
-            if ($isCacheEnable) {
-                $cache = StorageFactory::adapterFactory($cacheConfig['adapter'], [
-                    'cache_dir' => $cacheConfig['dir'],
-                    'ttl'       => $cacheConfig['ttl'],
-                ]);
-
-                $plugin = StorageFactory::pluginFactory('serializer');
-                $cache->addPlugin($plugin);
-                Paginator::setCache($cache);
-            }
-        }
-
+        // No Paginator cache (`solcre-framework.cache`): its key encodes a DoctrinePaginator as {}, so every list
+        // with the same page and size would share one entry.
         //Fill the iterator and return it
         return new PaginatedResult($paginator->getCurrentItems(), $doctrinePaginator->count(), $this->additionalAttributes);
 

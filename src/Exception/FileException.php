@@ -13,4 +13,9 @@ class FileException extends BaseException
     {
         return new self('strtolower method expect string, but null given.', 400);
     }
+
+    public static function invalidPathException(): self
+    {
+        return new self('Invalid file path.', 400);
+    }
 }

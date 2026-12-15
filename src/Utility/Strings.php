@@ -7,7 +7,6 @@ use InvalidArgumentException;
 
 class Strings
 {
-    public const VALIDATE_KEY = 'COLUMNIS';
     public const ENCRYPTION_METHOD = 'AES-256-CBC';
     public const ENCRYPTION_GLUE = '::';
     private const BCRYPT_PASSWORD_LENGTH = 60;
@@ -15,8 +14,7 @@ class Strings
 
     public static function bcryptPassword($password, $cost = 10)
     {
-        $salt = substr(str_replace('+', '.', base64_encode(sha1(microtime(false), true))), 0, 22);
-        return crypt($password, '$2y$' . $cost . '$' . $salt);
+        return password_hash((string) $password, PASSWORD_BCRYPT, ['cost' => (int) $cost]);
     }
 
     public static function verifyBcryptPassword($password, $existingBscrypt): bool
@@ -82,30 +80,6 @@ class Strings
         return true;
     }
 
-    /**
-     * Returns a md5 hash
-     *
-     * @param string $optionString
-     *
-     * @return string
-     */
-    public static function generateMd5Hash($optionString = ''): string
-    {
-        return md5(self::VALIDATE_KEY . $optionString);
-    }
-
-    /**
-     * Validate md5 hash
-     *
-     * @param string $hash
-     * @param mixed $comparedString
-     *
-     * @return boolean
-     */
-    public static function validateMd5Hash($hash, $comparedString): bool
-    {
-        return md5(self::VALIDATE_KEY . $comparedString) === $hash;
-    }
 
     public static function cleanName($text)
     {
