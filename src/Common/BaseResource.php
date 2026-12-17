@@ -4,7 +4,6 @@ namespace Solcre\SolcreFramework2\Common;
 
 use Exception;
 use Laminas\ApiTools\ApiProblem\ApiProblem;
-use Laminas\ApiTools\MvcAuth\Identity\GuestIdentity;
 use Laminas\ApiTools\MvcAuth\Identity\IdentityInterface;
 use Laminas\ApiTools\MvcAuth\Identity\IdentityInterface as IdentityInterfaceLaminas;
 use Laminas\ApiTools\Rest\AbstractResourceListener;
@@ -137,11 +136,7 @@ class BaseResource extends AbstractResourceListener
         }
 
         if ($loggedUserId === null) {
-            // Client-credential tokens carry no user and keep passing; only guests are refused.
-            if (! $this->getLoggedUserIdentity($event) instanceof GuestIdentity) {
-                return true;
-            }
-
+            // A token without a user (guest or client_credentials) never satisfies a named permission.
             if ($throwExceptions) {
                 throw new BaseException('Unauthorized', 401);
             }

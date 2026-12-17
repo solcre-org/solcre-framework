@@ -97,10 +97,20 @@ class BaseResourcePermissionTest extends TestCase
         $this->assertTrue($this->resource(null)->checkPermission($this->event(new GuestIdentity())));
     }
 
-    public function testClientTokenWithoutUserKeepsPassing(): void
+    public function testClientTokenWithoutUserIsRefused(): void
     {
         $identity = new AuthenticatedIdentity(['client_id' => 'rrhh-sync']);
 
-        $this->assertTrue($this->resource($this->permissions(false))->checkPermission($this->event($identity)));
+        $this->expectException(BaseException::class);
+        $this->expectExceptionCode(401);
+
+        $this->resource($this->permissions(true))->checkPermission($this->event($identity));
+    }
+
+    public function testClientTokenWithoutUserGetsFalseWithoutExceptions(): void
+    {
+        $identity = new AuthenticatedIdentity(['client_id' => 'rrhh-sync']);
+
+        $this->assertFalse($this->resource($this->permissions(true))->checkPermission($this->event($identity), null, false));
     }
 }
