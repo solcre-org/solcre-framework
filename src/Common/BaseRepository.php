@@ -29,6 +29,8 @@ class BaseRepository extends EntityRepository
     private const   NOT_IN_FIELD_NAME           = 'notIn';
     private const   ORDER_BY_RELATION_SEPARATOR = '.';
     protected const TEXT_SERCHEABLES_TYPE       = ['string', 'text'];
+    /** Field names that hold a credential. Never filterable or sortable, at any level. */
+    private const   SECRET_FIELD_PATTERN        = '/password|passwd|salt|token|secret|recovery|activation|hash|apikey|dbpass|invitationcode|updatekey|credential/i';
     protected $filters = [];
 
     public function addFilter(FilterInterface $filter): void
@@ -123,35 +125,88 @@ class BaseRepository extends EntityRepository
         unset($params['sort'], $params['size']);
         if (is_array($params) && ! empty($params)) {
             $and = $qb->expr()->andX();
-            $or  = $qb->expr()->orX();
             foreach ($params as $fieldName => $fieldValue) {
-                $alias = $this->getAliasFromFieldInTable($tableAlias, $fieldName);
-                if (is_array($fieldValue)) {
-                    if ($fieldName === self::NOT_IN_FIELD_NAME) {
-                        foreach ($fieldValue as $key => $values) {
-                            $alias = $this->getAliasFromFieldInTable($tableAlias, $key);
-                            $this->notInWhereClause($qb, $values, $alias, $and);
+                if ($fieldName === self::NOT_IN_FIELD_NAME && is_array($fieldValue)) {
+                    foreach ($fieldValue as $key => $values) {
+                        if ($this->isFilterableField($this->_entityName, $key)) {
+                            $this->notInWhereClause($qb, $this->toLiteralList($values), $this->getAliasFromFieldInTable($tableAlias, $key), $and);
                         }
-                    } elseif ($this->entityHasAssociation($fieldName) && $this->hasStringKeys($fieldValue)) {
-                        if (! $this->aliasExists($qb, $fieldName)) {
-                            $qb->join($alias, $fieldName);
-                        }
+                    }
+                    continue;
+                }
 
-                        foreach ($fieldValue as $key => $value) {
-                            $alias = $this->getAliasFromFieldInTable($fieldName, $key);
-                            $this->setWhereClause($qb, $value, $alias, $and);
-                        }
-                    } else {
-                        $this->setWhereClause($qb, $fieldValue, $alias, $and);
+                if (! $this->isFilterableField($this->_entityName, $fieldName)) {
+                    continue;
+                }
+
+                $alias = $this->getAliasFromFieldInTable($tableAlias, $fieldName);
+                if (is_array($fieldValue) && $this->entityHasAssociation($fieldName) && $this->hasStringKeys($fieldValue)) {
+                    $subFields = $this->allowedSubFields($fieldName, $fieldValue);
+                    if (empty($subFields)) {
+                        continue;
+                    }
+
+                    if (! $this->aliasExists($qb, $fieldName)) {
+                        $qb->join($alias, $fieldName);
+                    }
+
+                    foreach ($subFields as $key => $value) {
+                        $this->setWhereClause($qb, $value, $this->getAliasFromFieldInTable($fieldName, $key), $and);
                     }
                 } else {
                     $this->setWhereClause($qb, $fieldValue, $alias, $and);
                 }
             }
 
-            $qb->andWhere($and);
-            $qb->orWhere($or);
+            if ($and->count() > 0) {
+                $qb->andWhere($and);
+            }
         }
+    }
+
+    /**
+     * Scalar fields of an association's target entity that a filter may name besides `id`.
+     * Example: `['users' => ['read', 'user']]`. Secret fields stay blocked even when listed.
+     *
+     * @return array<string, string[]>
+     */
+    protected function allowedAssociationSubFields(): array
+    {
+        return [];
+    }
+
+    private function allowedSubFields(string $association, array $filter): array
+    {
+        $target  = $this->_em->getClassMetadata($this->_entityName)->getAssociationTargetClass($association);
+        $allowed = ['id', ...($this->allowedAssociationSubFields()[$association] ?? [])];
+
+        return array_filter($filter, function ($value, $key) use ($target, $allowed) {
+            return is_string($key) && in_array($key, $allowed, true) && $this->entityHasField($target, $key) && ! $this->isSecretField($key);
+        }, ARRAY_FILTER_USE_BOTH);
+    }
+
+    private function isFilterableField(string $class, $fieldName): bool
+    {
+        if (! is_string($fieldName) || $this->isSecretField($fieldName)) {
+            return false;
+        }
+
+        $metadata = $this->_em->getClassMetadata($class);
+
+        return $metadata->hasField($fieldName) || $metadata->hasAssociation($fieldName);
+    }
+
+    private function isSecretField(string $fieldName): bool
+    {
+        return preg_match(self::SECRET_FIELD_PATTERN, $fieldName) === 1;
+    }
+
+    /** Expr::notIn quotes the items of an array only, so a string (or a comma list) becomes an array of scalars. */
+    private function toLiteralList($values): array
+    {
+        $list = is_array($values) ? $values : explode(',', (string)$values);
+
+        return array_values(array_filter($list, 'is_scalar'));
     }
 
     protected function getAliasFromFieldInTable(string $tableName, string $fieldName): string
@@ -287,6 +342,11 @@ class BaseRepository extends EntityRepository
     {
         if (! empty($orderBy)) {
             foreach ($orderBy as $fieldName => $direction) {
+                if (! is_string($fieldName) || $this->isSecretField($fieldName)) {
+                    continue;
+                }
+
+                $direction = is_string($direction) && strtoupper($direction) === 'DESC' ? 'DESC' : 'ASC';
                 if ($this->isAssociationSort($fieldName)) {
                     $this->processAssociationSort($tableAlias, $fieldName, $direction, $qb);
                 } elseif ($this->entityHasField($this->_entityName, $fieldName)) {
