@@ -11,6 +11,7 @@ use Doctrine\ORM\Tools\Pagination\Paginator as OrmPaginator;
 use DoctrineORMModule\Paginator\Adapter\DoctrinePaginator;
 use ReflectionClass;
 use ReflectionMethod;
+use Solcre\SolcreFramework2\Exception\BaseException;
 use Solcre\SolcreFramework2\Filter\FilterInterface;
 use function array_key_exists;
 use function count;
@@ -128,23 +129,17 @@ class BaseRepository extends EntityRepository
             foreach ($params as $fieldName => $fieldValue) {
                 if ($fieldName === self::NOT_IN_FIELD_NAME && is_array($fieldValue)) {
                     foreach ($fieldValue as $key => $values) {
-                        if ($this->isFilterableField($this->_entityName, $key)) {
-                            $this->notInWhereClause($qb, $this->toLiteralList($values), $this->getAliasFromFieldInTable($tableAlias, $key), $and);
-                        }
+                        $this->assertFilterable($this->_entityName, $key);
+                        $this->notInWhereClause($qb, $this->toLiteralList($values), $this->getAliasFromFieldInTable($tableAlias, $key), $and);
                     }
                     continue;
                 }
 
-                if (! $this->isFilterableField($this->_entityName, $fieldName)) {
-                    continue;
-                }
+                $this->assertFilterable($this->_entityName, $fieldName);
 
                 $alias = $this->getAliasFromFieldInTable($tableAlias, $fieldName);
                 if (is_array($fieldValue) && $this->entityHasAssociation($fieldName) && $this->hasStringKeys($fieldValue)) {
                     $subFields = $this->allowedSubFields($fieldName, $fieldValue);
-                    if (empty($subFields)) {
-                        continue;
-                    }
 
                     if (! $this->aliasExists($qb, $fieldName)) {
                         $qb->join($alias, $fieldName);
@@ -180,20 +175,36 @@ class BaseRepository extends EntityRepository
         $target  = $this->_em->getClassMetadata($this->_entityName)->getAssociationTargetClass($association);
         $allowed = ['id', ...($this->allowedAssociationSubFields()[$association] ?? [])];
 
-        return array_filter($filter, function ($value, $key) use ($target, $allowed) {
-            return is_string($key) && in_array($key, $allowed, true) && $this->entityHasField($target, $key) && ! $this->isSecretField($key);
-        }, ARRAY_FILTER_USE_BOTH);
-    }
+        $subFields = [];
+        foreach ($filter as $key => $value) {
+            if (! is_string($key) || ! in_array($key, $allowed, true)) {
+                $this->refuseFilter($association . '[' . $key . ']');
+            }
 
-    private function isFilterableField(string $class, $fieldName): bool
-    {
-        if (! is_string($fieldName) || $this->isSecretField($fieldName)) {
-            return false;
+            $this->assertFilterable($target, $key, $association . '[' . $key . ']');
+            $subFields[$key] = $value;
         }
 
-        $metadata = $this->_em->getClassMetadata($class);
+        return $subFields;
+    }
 
-        return $metadata->hasField($fieldName) || $metadata->hasAssociation($fieldName);
+    /**
+     * A filter key the entity does not map, or one naming a secret, is refused rather than dropped:
+     * dropping a scope a service added (e.g. the caller's own id) would widen the result.
+     */
+    private function assertFilterable(string $class, $fieldName, ?string $label = null): void
+    {
+        $metadata = $this->_em->getClassMetadata($class);
+        if (! is_string($fieldName)
+            || $this->isSecretField($fieldName)
+            || ! ($metadata->hasField($fieldName) || $metadata->hasAssociation($fieldName))) {
+            $this->refuseFilter($label ?? (string) $fieldName);
+        }
+    }
+
+    private function refuseFilter(string $label): void
+    {
+        throw new BaseException(sprintf('Filtro no permitido: %s', $label), 400);
     }
 
     private function isSecretField(string $fieldName): bool

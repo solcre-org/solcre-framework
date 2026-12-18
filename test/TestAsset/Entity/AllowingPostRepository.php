@@ -8,6 +8,6 @@ class AllowingPostRepository extends BaseRepository
 {
     protected function allowedAssociationSubFields(): array
     {
-        return ['author' => ['role', 'password']];
+        return ['author' => ['role', 'password', 'referrer']];
     }
 }

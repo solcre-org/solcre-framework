@@ -23,4 +23,7 @@ class Account
 
     #[ORM\Column(type: 'string', nullable: true)]
     public $recoveryToken;
+
+    #[ORM\ManyToOne(targetEntity: Account::class)]
+    public $referrer;
 }

@@ -8,6 +8,7 @@ use Doctrine\ORM\Mapping\Driver\AttributeDriver;
 use Doctrine\ORM\Tools\SchemaTool;
 use PHPUnit\Framework\TestCase;
 use Solcre\SolcreFramework2\Common\BaseRepository;
+use Solcre\SolcreFramework2\Exception\BaseException;
 use SolcreFrameworkTest\TestAsset\Entity\Account;
 use SolcreFrameworkTest\TestAsset\Entity\AllowingPostRepository;
 use SolcreFrameworkTest\TestAsset\Entity\Post;
@@ -27,6 +28,7 @@ class BaseRepositoryStrictFilterTest extends TestCase
 
         $admin = $this->account('admin@example.test', 'admin', '$2y$hashadmin', 'tok-abc');
         $bob   = $this->account('bob@example.test', 'user', '$2y$hashbob', null);
+        $bob->referrer = $admin;
         $this->em->persist($admin);
         $this->em->persist($bob);
         foreach ([['Alpha', $bob], ['Beta', $admin], ['Gamma', $bob]] as [$title, $author]) {
@@ -75,10 +77,10 @@ class BaseRepositoryStrictFilterTest extends TestCase
         return $this->titles($queryString, Post::class, true);
     }
 
-    public function testAssociationKeyInjectionIsDropped(): void
+    public function testAssociationKeyInjectionIsRefused(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('author[id %3D 0 OR 1 %3D 1 OR author.id]=0'));
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('author[id %3D 9 AND 1 %3D 0 OR author.id]=0'));
+        $this->assertSame(BaseException::class, $this->titles('author[id %3D 0 OR 1 %3D 1 OR author.id]=0'));
+        $this->assertSame(BaseException::class, $this->titles('author[id %3D 9 AND 1 %3D 0 OR author.id]=0'));
     }
 
     public function testBlindSubqueryInjectionIsInert(): void
@@ -88,9 +90,9 @@ class BaseRepositoryStrictFilterTest extends TestCase
         $this->assertSame($miss, $hit);
     }
 
-    public function testNotInInjectionKeyIsInert(): void
+    public function testNotInInjectionKeyIsRefused(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles("notIn[title %3D 'Alpha' AND a.id][]=0"));
+        $this->assertSame(BaseException::class, $this->titles("notIn[title %3D 'Alpha' AND a.id][]=0"));
     }
 
     public function testNotInStringValueCannotCarryDql(): void
@@ -98,26 +100,26 @@ class BaseRepositoryStrictFilterTest extends TestCase
         $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('notIn[id]=3) AND (1 %3D 0'));
     }
 
-    public function testTopLevelUnmappedKeyIsDropped(): void
+    public function testTopLevelUnmappedKeyIsRefused(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('title %3D title OR a.id=1 OR a.title=x'));
+        $this->assertSame(BaseException::class, $this->titles('title %3D title OR a.id=1 OR a.title=x'));
     }
 
-    public function testLikeOnRelatedSecretFieldIsDropped(): void
+    public function testLikeOnRelatedSecretFieldIsRefused(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('author[password]=~$2y$hashadmin'));
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('author[recoveryToken]=~tok-a'));
+        $this->assertSame(BaseException::class, $this->titles('author[password]=~$2y$hashadmin'));
+        $this->assertSame(BaseException::class, $this->titles('author[recoveryToken]=~tok-a'));
     }
 
-    public function testRangeOnRelatedFieldNotInAllowlistIsDropped(): void
+    public function testRangeOnRelatedFieldNotInAllowlistIsRefused(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('author[role]=b|c'));
+        $this->assertSame(BaseException::class, $this->titles('author[role]=b|c'));
     }
 
-    public function testLikeOnRootSecretFieldIsDropped(): void
+    public function testLikeOnRootSecretFieldIsRefused(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->titles('accessToken=~a'));
-        $this->assertSame(['admin@example.test', 'bob@example.test'], $this->titles('password=~hashadmin', Account::class));
+        $this->assertSame(BaseException::class, $this->titles('accessToken=~a'));
+        $this->assertSame(BaseException::class, $this->titles('password=~hashadmin', Account::class));
     }
 
     public function testSortDirectionInjectionIsNeutralised(): void
@@ -196,11 +198,16 @@ class BaseRepositoryStrictFilterTest extends TestCase
 
     public function testAllowlistCannotUnlockASecretField(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->allowing('author[password]=~hashadmin'));
+        $this->assertSame(BaseException::class, $this->allowing('author[password]=~hashadmin'));
     }
 
     public function testAllowlistDoesNotOpenOtherSubFields(): void
     {
-        $this->assertSame(['Alpha', 'Beta', 'Gamma'], $this->allowing('author[email]=admin@example.test'));
+        $this->assertSame(BaseException::class, $this->allowing('author[email]=admin@example.test'));
+    }
+
+    public function testAllowlistedAssociationSubFieldStillFilters(): void
+    {
+        $this->assertSame(['Alpha', 'Gamma'], $this->allowing('author[referrer]=1'));
     }
 }
